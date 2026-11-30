@@ -40,7 +40,6 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
   private int used = 0;
   private final boolean skipCorrupt;
   private final SerializationUtils utils;
-  private RunLengthIntegerWriterV2.EncodingType currentEncoding;
 
   public RunLengthIntegerReaderV2(InStream input, boolean signed,
       boolean skipCorrupt) throws IOException {
@@ -52,24 +51,25 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
 
   private static final RunLengthIntegerWriterV2.EncodingType[] encodings =
       RunLengthIntegerWriterV2.EncodingType.values();
-  private void readValues(boolean ignoreEof) throws IOException {
+  private void readValues() throws IOException {
+    readValues(null, 0, 0);
+  }
+
+  // Return the number of values decoded directly into data, or zero for a buffered run.
+  private int readValues(long[] data, int offset, int remaining) throws IOException {
+    assert numLiterals == 0;
     // read the first 2 bits and determine the encoding type
     int firstByte = input.read();
     if (firstByte < 0) {
-      if (!ignoreEof) {
-        throw new EOFException("Read past end of RLE integer from " + input);
-      }
-      used = numLiterals = 0;
-      return;
+      throw new EOFException("Read past end of RLE integer from " + input);
     }
-    currentEncoding = encodings[(firstByte >>> 6) & 0x03];
-    switch (currentEncoding) {
+    RunLengthIntegerWriterV2.EncodingType encoding = encodings[(firstByte >>> 6) & 0x03];
+    switch (encoding) {
       case SHORT_REPEAT:
         readShortRepeatValues(firstByte);
         break;
       case DIRECT:
-        readDirectValues(firstByte);
-        break;
+        return readDirectValues(firstByte, data, offset, remaining);
       case PATCHED_BASE:
         readPatchedBaseValues(firstByte);
         break;
@@ -77,8 +77,9 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
         readDeltaValues(firstByte);
         break;
       default:
-        throw new IOException("Unknown encoding " + currentEncoding);
+        throw new IOException("Unknown encoding " + encoding);
     }
+    return 0;
   }
 
   private void readDeltaValues(int firstByte) throws IOException {
@@ -259,7 +260,8 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
 
   }
 
-  private void readDirectValues(int firstByte) throws IOException {
+  private int readDirectValues(int firstByte, long[] data, int offset, int remaining)
+      throws IOException {
 
     // extract the number of fixed bits
     int fbo = (firstByte >>> 1) & 0x1f;
@@ -271,15 +273,23 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
     // runs are one off
     len += 1;
 
-    // write the unpacked values and zigzag decode to result buffer
-    utils.readInts(literals, numLiterals, len, fb, input);
+    if (data != null && len <= remaining) {
+      decodeDirectValues(data, offset, len, fb);
+      return len;
+    }
+    decodeDirectValues(literals, 0, len, fb);
+    numLiterals = len;
+    return 0;
+  }
+
+  private void decodeDirectValues(long[] data, int offset, int length, int bitWidth)
+      throws IOException {
+    utils.readInts(data, offset, length, bitWidth, input);
     if (signed) {
-      for(int i = 0; i < len; i++) {
-        literals[numLiterals] = utils.zigzagDecode(literals[numLiterals]);
-        numLiterals++;
+      int end = offset + length;
+      for (int i = offset; i < end; i++) {
+        data[i] = utils.zigzagDecode(data[i]);
       }
-    } else {
-      numLiterals += len;
     }
   }
 
@@ -326,7 +336,7 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
     if (used == numLiterals) {
       numLiterals = 0;
       used = 0;
-      readValues(false);
+      readValues();
     }
     result = literals[used++];
     return result;
@@ -341,7 +351,7 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
       // parts
       while (consumed > 0) {
         numLiterals = 0;
-        readValues(false);
+        readValues();
         used = consumed;
         consumed -= numLiterals;
       }
@@ -357,7 +367,7 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
       if (used == numLiterals) {
         numLiterals = 0;
         used = 0;
-        readValues(false);
+        readValues();
       }
       long consume = Math.min(numValues, numLiterals - used);
       used += consume;
@@ -374,8 +384,18 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
       return;
     }
     previous.isRepeating = true;
+    if (previous.noNulls) {
+      readNonNullValues(data, previousLen);
+      for (int i = 1; i < previousLen; i++) {
+        if (data[0] != data[i]) {
+          previous.isRepeating = false;
+          break;
+        }
+      }
+      return;
+    }
     for (int i = 0; i < previousLen; i++) {
-      if (previous.noNulls || !previous.isNull[i]) {
+      if (!previous.isNull[i]) {
         data[i] = next();
       } else {
         // The default value of null for int type in vectorized
@@ -390,6 +410,25 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
           (data[0] != data[i] || previous.isNull[0] != previous.isNull[i])) {
         previous.isRepeating = false;
       }
+    }
+  }
+
+  private void readNonNullValues(long[] data, int length) throws IOException {
+    int offset = 0;
+    while (offset < length) {
+      if (used == numLiterals) {
+        used = 0;
+        numLiterals = 0;
+        int decoded = readValues(data, offset, length - offset);
+        if (decoded != 0) {
+          offset += decoded;
+          continue;
+        }
+      }
+      int count = Math.min(numLiterals - used, length - offset);
+      System.arraycopy(literals, used, data, offset, count);
+      used += count;
+      offset += count;
     }
   }
 
