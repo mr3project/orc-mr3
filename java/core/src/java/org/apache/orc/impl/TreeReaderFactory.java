@@ -1032,15 +1032,12 @@ public class TreeReaderFactory {
             }
           }
         } else {
-          // no nulls
+          double[] values = result.vector;
+          assert batchSize > 0 && batchSize <= values.length;
+          utils.readDoubles(stream, values, batchSize);
           boolean repeating = (batchSize > 1);
-          final double d1 = utils.readDouble(stream);
-          result.vector[0] = d1;
-          // conditions to ensure bounds checks skips
-          for (int i = 1; i < batchSize && batchSize <= result.vector.length; i++) {
-            final double d2 = utils.readDouble(stream);
-            repeating = repeating && (d1 == d2);
-            result.vector[i] = d2;
+          for (int i = 1; repeating && i < batchSize; i++) {
+            repeating = values[0] == values[i];
           }
           result.isRepeating = repeating;
         }
