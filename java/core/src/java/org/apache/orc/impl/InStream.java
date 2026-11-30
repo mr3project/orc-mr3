@@ -31,6 +31,7 @@ import javax.crypto.spec.IvParameterSpec;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidKeyException;
 import java.security.Key;
@@ -64,6 +65,20 @@ public abstract class InStream extends InputStream {
 
   @Override
   public abstract void close();
+
+  // Read complete doubles from one decoded buffer, leaving any split value for the scalar reader.
+  int readDoubleSpan(double[] data, int offset, int length) throws IOException {
+    return 0;
+  }
+
+  private static int readDoubleSpan(ByteBuffer buffer, double[] data, int offset, int length) {
+    int count = Math.min(length, buffer.remaining() / Double.BYTES);
+    if (count > 0) {
+      buffer.slice().order(ByteOrder.LITTLE_ENDIAN).asDoubleBuffer().get(data, offset, count);
+      buffer.position(buffer.position() + count * Double.BYTES);
+    }
+    return count;
+  }
 
   /**
    * Set the current range
@@ -149,13 +164,20 @@ public abstract class InStream extends InputStream {
       reset(input, length);
     }
 
-    @Override
-    public int read() {
+    private boolean ensureDecrypted() {
       if (decrypted == null || decrypted.remaining() == 0) {
         if (position == length) {
-          return -1;
+          return false;
         }
         setCurrent(currentRange.next, false);
+      }
+      return true;
+    }
+
+    @Override
+    public int read() {
+      if (!ensureDecrypted()) {
+        return -1;
       }
       position += 1;
       return 0xff & decrypted.get();
@@ -180,16 +202,23 @@ public abstract class InStream extends InputStream {
 
     @Override
     public int read(byte[] data, int offset, int length) {
-      if (decrypted == null || decrypted.remaining() == 0) {
-        if (position == this.length) {
-          return -1;
-        }
-        setCurrent(currentRange.next, false);
+      if (!ensureDecrypted()) {
+        return -1;
       }
       int actualLength = Math.min(length, decrypted.remaining());
       decrypted.get(data, offset, actualLength);
       position += actualLength;
       return actualLength;
+    }
+
+    @Override
+    int readDoubleSpan(double[] data, int offset, int length) {
+      if (!ensureDecrypted()) {
+        return 0;
+      }
+      int count = InStream.readDoubleSpan(decrypted, data, offset, length);
+      position += count * Double.BYTES;
+      return count;
     }
 
     @Override
@@ -542,6 +571,14 @@ public abstract class InStream extends InputStream {
       int actualLength = Math.min(length, uncompressed.remaining());
       uncompressed.get(data, offset, actualLength);
       return actualLength;
+    }
+
+    @Override
+    int readDoubleSpan(double[] data, int offset, int length) throws IOException {
+      if (!ensureUncompressed()) {
+        return 0;
+      }
+      return InStream.readDoubleSpan(uncompressed, data, offset, length);
     }
 
     private boolean ensureUncompressed() throws IOException {

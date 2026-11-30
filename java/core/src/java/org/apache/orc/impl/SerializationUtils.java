@@ -128,6 +128,18 @@ public final class SerializationUtils {
     return Double.longBitsToDouble(readLongLE(in));
   }
 
+  void readDoubles(InStream in, double[] data, int length) throws IOException {
+    int offset = 0;
+    while (offset < length) {
+      int count = in.readDoubleSpan(data, offset, length - offset);
+      if (count == 0) {
+        data[offset++] = readDouble(in);
+      } else {
+        offset += count;
+      }
+    }
+  }
+
   public long readLongLE(InputStream in) throws IOException {
     readFully(in, readBuffer, 8);
     return (((readBuffer[0] & 0xff) << 0)
