@@ -1012,7 +1012,10 @@ public class TreeReaderFactory {
         if (hasNulls) {
           // conditions to ensure bounds checks skips
           for (int i = 0; i < batchSize && batchSize <= result.isNull.length; i++) {
-            allNulls = allNulls & result.isNull[i];
+            if (!result.isNull[i]) {
+              allNulls = false;
+              break;
+            }
           }
           if (allNulls) {
             result.vector[0] = Double.NaN;
