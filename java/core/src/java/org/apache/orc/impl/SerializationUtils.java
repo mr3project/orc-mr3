@@ -30,7 +30,11 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.util.Arrays;
@@ -40,6 +44,8 @@ public final class SerializationUtils {
   private static final Logger LOG = LoggerFactory.getLogger(SerializationUtils.class);
 
   private static final int BUFFER_SIZE = 64;
+  private static final VarHandle BIG_ENDIAN_LONG =
+      MethodHandles.byteBufferViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
   private final byte[] readBuffer;
   private final byte[] writeBuffer;
 
@@ -930,6 +936,49 @@ public final class SerializationUtils {
     writeBuffer[wbOffset + 5] =  (byte) (val >>> 16);
     writeBuffer[wbOffset + 6] =  (byte) (val >>> 8);
     writeBuffer[wbOffset + 7] =  (byte) (val >>> 0);
+  }
+
+  void readDirectInts(long[] buffer, int offset, int len, int bitSize, InStream input)
+      throws IOException {
+    int packedLength = (len * bitSize + Byte.SIZE - 1) / Byte.SIZE;
+    ByteBuffer packed = input.getContiguousBuffer(packedLength);
+    if (packed == null) {
+      readInts(buffer, offset, len, bitSize, input);
+      return;
+    }
+
+    int byteOffset = packed.position();
+    int packedEnd = byteOffset + packedLength;
+    int bitsLeft = 0;
+    long word = 0;
+    long mask = -1L >>> (Long.SIZE - bitSize);
+    int end = offset + len;
+    for (int i = offset; i < end; i++) {
+      long prefix = 0;
+      if (bitsLeft < bitSize) {
+        // Keep the unread low bits when a value crosses a word boundary.
+        if (bitsLeft != 0) {
+          prefix = word << (bitSize - bitsLeft);
+        }
+        int remainingBytes = packedEnd - byteOffset;
+        if (remainingBytes >= Long.BYTES) {
+          word = (long) BIG_ENDIAN_LONG.get(packed, byteOffset);
+          byteOffset += Long.BYTES;
+          bitsLeft += Long.SIZE;
+        } else {
+          word = 0;
+          while (byteOffset < packedEnd) {
+            word = (word << Byte.SIZE) | (packed.get(byteOffset++) & 0xffL);
+          }
+          bitsLeft += remainingBytes * Byte.SIZE;
+        }
+      }
+      bitsLeft -= bitSize;
+      buffer[i] = (prefix | (word >>> bitsLeft)) & mask;
+    }
+    assert byteOffset == packedEnd;
+    assert bitsLeft == packedLength * Byte.SIZE - len * bitSize;
+    packed.position(packedEnd);
   }
 
   /**
