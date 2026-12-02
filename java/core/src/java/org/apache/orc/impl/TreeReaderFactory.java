@@ -1013,17 +1013,23 @@ public class TreeReaderFactory {
           if (result.isRepeating) {
             result.vector[0] = Double.NaN;
           } else {
-            // some nulls
-            // conditions to ensure bounds checks skips
-            for (int i = 0; batchSize <= result.isNull.length &&
-                batchSize <= result.vector.length && i < batchSize; i++) {
-              if (!result.isNull[i]) {
-                result.vector[i] = utils.readDouble(stream);
-              } else {
-                // If the value is not present then set NaN
-                result.vector[i] = Double.NaN;
-              }
+            boolean[] nulls = result.isNull;
+            double[] values = result.vector;
+            assert batchSize > 0 && batchSize <= nulls.length && batchSize <= values.length;
+
+            int nonNullCount = 0;
+            for (int i = 0; i < batchSize; i++) {
+              nonNullCount += nulls[i] ? 0 : 1;
             }
+            assert nonNullCount > 0 && nonNullCount < batchSize;
+            utils.readDoubles(stream, values, nonNullCount);
+
+            // Expand backward so writes cannot overwrite unread packed values.
+            int remaining = nonNullCount;
+            for (int i = batchSize - 1; i >= 0; i--) {
+              values[i] = nulls[i] ? Double.NaN : values[--remaining];
+            }
+            assert remaining == 0;
           }
         } else {
           double[] values = result.vector;
