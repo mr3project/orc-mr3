@@ -1007,22 +1007,13 @@ public class TreeReaderFactory {
                            final int batchSize) throws IOException {
 
       final boolean hasNulls = !result.noNulls;
-      boolean allNulls = hasNulls;
       if (batchSize != 0) {
         if (hasNulls) {
-          // conditions to ensure bounds checks skips
-          for (int i = 0; i < batchSize && batchSize <= result.isNull.length; i++) {
-            if (!result.isNull[i]) {
-              allNulls = false;
-              break;
-            }
-          }
-          if (allNulls) {
+          // TreeReader.nextVector marks all-null batches as repeating.
+          if (result.isRepeating) {
             result.vector[0] = Double.NaN;
-            result.isRepeating = true;
           } else {
             // some nulls
-            result.isRepeating = false;
             // conditions to ensure bounds checks skips
             for (int i = 0; batchSize <= result.isNull.length &&
                 batchSize <= result.vector.length && i < batchSize; i++) {
