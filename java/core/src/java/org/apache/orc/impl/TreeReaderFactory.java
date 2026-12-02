@@ -921,6 +921,8 @@ public class TreeReaderFactory {
     private static long noNullsCalls;
     private static long hasNullsNanos;
     private static long noNullsNanos;
+    private static long mixedNullCalls;
+    private static long mixedNullNonNullValues;
 
     protected InStream stream;
     private final SerializationUtils utils;
@@ -1017,11 +1019,12 @@ public class TreeReaderFactory {
                            boolean[] isNull,
                            final int batchSize) throws IOException {
       if (batchSize == 0) {
-        recordNextVectorTiming(false, batchSize, 0);
+        recordNextVectorTiming(false, batchSize, 0, 0);
         return;
       }
       final boolean hasNulls = !result.noNulls;
       boolean allNulls = hasNulls;
+      int mixedBatchNonNullCount = 0;
       final long startNanos = System.nanoTime();
       try {
         if (hasNulls) {
@@ -1035,16 +1038,19 @@ public class TreeReaderFactory {
           } else {
             // some nulls
             result.isRepeating = false;
+            int nonNullCount = 0;
             // conditions to ensure bounds checks skips
             for (int i = 0; batchSize <= result.isNull.length &&
                 batchSize <= result.vector.length && i < batchSize; i++) {
               if (!result.isNull[i]) {
                 result.vector[i] = utils.readDouble(stream);
+                ++nonNullCount;
               } else {
                 // If the value is not present then set NaN
                 result.vector[i] = Double.NaN;
               }
             }
+            mixedBatchNonNullCount = nonNullCount;
           }
         } else {
           double[] values = result.vector;
@@ -1057,13 +1063,14 @@ public class TreeReaderFactory {
           result.isRepeating = repeating;
         }
       } finally {
-        recordNextVectorTiming(hasNulls, batchSize, System.nanoTime() - startNanos);
+        recordNextVectorTiming(hasNulls, batchSize, System.nanoTime() - startNanos,
+            mixedBatchNonNullCount);
       }
     }
 
     // Keep counts, timings, and log entries consistent at each reporting boundary.
     private static synchronized void recordNextVectorTiming(
-        boolean hasNulls, int batchSize, long elapsedNanos) {
+        boolean hasNulls, int batchSize, long elapsedNanos, int mixedBatchNonNullCount) {
       if (batchSize != 0) {
         if (hasNulls) {
           ++hasNullsCalls;
@@ -1074,14 +1081,23 @@ public class TreeReaderFactory {
         }
       }
 
+      if (mixedBatchNonNullCount > 0) {
+        ++mixedNullCalls;
+        mixedNullNonNullValues += mixedBatchNonNullCount;
+      }
+
       if (++nextVectorCalls % NEXT_VECTOR_LOG_INTERVAL == 0) {
         long totalNanos = hasNullsNanos + noNullsNanos;
         double hasNullsPercent = totalNanos == 0 ? 0 : 100.0 * hasNullsNanos / totalNanos;
         double noNullsPercent = totalNanos == 0 ? 0 : 100.0 * noNullsNanos / totalNanos;
+        double mixedNullAvgNonNullValues = mixedNullCalls == 0 ? 0 :
+            (double) mixedNullNonNullValues / mixedNullCalls;
         LOG.error("ORC double nextVector timing calls={} hasNullsCalls={} hasNullsNanos={} " +
-                "hasNullsPercent={} noNullsCalls={} noNullsNanos={} noNullsPercent={}",
+                "hasNullsPercent={} noNullsCalls={} noNullsNanos={} noNullsPercent={} " +
+                "mixedNullCalls={} mixedNullNonNullValues={} mixedNullAvgNonNullValues={}",
             nextVectorCalls, hasNullsCalls, hasNullsNanos, hasNullsPercent,
-            noNullsCalls, noNullsNanos, noNullsPercent);
+            noNullsCalls, noNullsNanos, noNullsPercent,
+            mixedNullCalls, mixedNullNonNullValues, mixedNullAvgNonNullValues);
       }
     }
 
