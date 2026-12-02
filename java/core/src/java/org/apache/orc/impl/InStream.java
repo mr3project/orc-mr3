@@ -67,6 +67,12 @@ public abstract class InStream extends InputStream {
     return 0;
   }
 
+  // Return the current decoded buffer if it has the requested bytes, or null otherwise.
+  // The caller consumes the bytes by advancing the returned buffer's position.
+  ByteBuffer getContiguousBuffer(int length) throws IOException {
+    return null;
+  }
+
   private static int readDoubleSpan(ByteBuffer buffer, double[] data, int offset, int length) {
     int count = Math.min(length, buffer.remaining() / Double.BYTES);
     if (count > 0) {
@@ -575,6 +581,11 @@ public abstract class InStream extends InputStream {
         return 0;
       }
       return InStream.readDoubleSpan(uncompressed, data, offset, length);
+    }
+
+    @Override
+    ByteBuffer getContiguousBuffer(int length) throws IOException {
+      return ensureUncompressed() && uncompressed.remaining() >= length ? uncompressed : null;
     }
 
     private boolean ensureUncompressed() throws IOException {

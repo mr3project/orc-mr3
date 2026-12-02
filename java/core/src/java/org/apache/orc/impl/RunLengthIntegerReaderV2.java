@@ -285,7 +285,7 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
 
   private void decodeDirectValues(long[] data, int offset, int length, int bitWidth)
       throws IOException {
-    utils.readInts(data, offset, length, bitWidth, input);
+    utils.readDirectInts(data, offset, length, bitWidth, input);
     if (signed) {
       int end = offset + length;
       for (int i = offset; i < end; i++) {
