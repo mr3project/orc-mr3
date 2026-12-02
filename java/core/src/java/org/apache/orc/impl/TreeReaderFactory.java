@@ -47,6 +47,8 @@ import org.apache.orc.impl.reader.tree.StructBatchReader;
 import org.apache.orc.impl.reader.tree.TypeReader;
 import org.apache.orc.impl.writer.TimestampTreeWriter;
 import org.jetbrains.annotations.NotNull;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.EOFException;
 import java.io.IOException;
@@ -911,6 +913,15 @@ public class TreeReaderFactory {
   }
 
   public static class DoubleTreeReader extends TreeReader {
+    private static final Logger LOG = LoggerFactory.getLogger(DoubleTreeReader.class);
+    private static final int NEXT_VECTOR_LOG_INTERVAL = 10_000;
+
+    private static long nextVectorCalls;
+    private static long hasNullsCalls;
+    private static long noNullsCalls;
+    private static long hasNullsNanos;
+    private static long noNullsNanos;
+
     protected InStream stream;
     private final SerializationUtils utils;
 
@@ -1005,10 +1016,14 @@ public class TreeReaderFactory {
     private void nextVector(DoubleColumnVector result,
                            boolean[] isNull,
                            final int batchSize) throws IOException {
-
+      if (batchSize == 0) {
+        recordNextVectorTiming(false, batchSize, 0);
+        return;
+      }
       final boolean hasNulls = !result.noNulls;
       boolean allNulls = hasNulls;
-      if (batchSize != 0) {
+      final long startNanos = System.nanoTime();
+      try {
         if (hasNulls) {
           // conditions to ensure bounds checks skips
           for (int i = 0; i < batchSize && batchSize <= result.isNull.length; i++) {
@@ -1041,6 +1056,32 @@ public class TreeReaderFactory {
           }
           result.isRepeating = repeating;
         }
+      } finally {
+        recordNextVectorTiming(hasNulls, batchSize, System.nanoTime() - startNanos);
+      }
+    }
+
+    // Keep counts, timings, and log entries consistent at each reporting boundary.
+    private static synchronized void recordNextVectorTiming(
+        boolean hasNulls, int batchSize, long elapsedNanos) {
+      if (batchSize != 0) {
+        if (hasNulls) {
+          ++hasNullsCalls;
+          hasNullsNanos += elapsedNanos;
+        } else {
+          ++noNullsCalls;
+          noNullsNanos += elapsedNanos;
+        }
+      }
+
+      if (++nextVectorCalls % NEXT_VECTOR_LOG_INTERVAL == 0) {
+        long totalNanos = hasNullsNanos + noNullsNanos;
+        double hasNullsPercent = totalNanos == 0 ? 0 : 100.0 * hasNullsNanos / totalNanos;
+        double noNullsPercent = totalNanos == 0 ? 0 : 100.0 * noNullsNanos / totalNanos;
+        LOG.error("ORC double nextVector timing calls={} hasNullsCalls={} hasNullsNanos={} " +
+                "hasNullsPercent={} noNullsCalls={} noNullsNanos={} noNullsPercent={}",
+            nextVectorCalls, hasNullsCalls, hasNullsNanos, hasNullsPercent,
+            noNullsCalls, noNullsNanos, noNullsPercent);
       }
     }
 
