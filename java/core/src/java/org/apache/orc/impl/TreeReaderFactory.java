@@ -360,32 +360,34 @@ public class TreeReaderFactory {
                            final int batchSize,
                            FilterContext filterContext,
                            ReadPhase readPhase) throws IOException {
-      populateNulls(previous, isNull, batchSize);
-    }
-
-    private int populateNulls(ColumnVector previous, boolean[] parentNulls, int batchSize)
-        throws IOException {
-      if (present != null || parentNulls != null) {
-        int numNulls = 0;
+      if (present != null || isNull != null) {
+        // Set noNulls and isNull vector of the ColumnVector based on
+        // present stream
+        previous.noNulls = true;
+        boolean allNull = true;
         for (int i = 0; i < batchSize; i++) {
-          boolean rowIsNull = (parentNulls != null && parentNulls[i]) ||
-              (present != null && present.next() != 1);
-          previous.isNull[i] = rowIsNull;
-          if (rowIsNull) {
-            ++numNulls;
+          if (isNull == null || !isNull[i]) {
+            if (present != null && present.next() != 1) {
+              previous.noNulls = false;
+              previous.isNull[i] = true;
+            } else {
+              previous.isNull[i] = false;
+              allNull = false;
+            }
+          } else {
+            previous.noNulls = false;
+            previous.isNull[i] = true;
           }
         }
-        previous.noNulls = numNulls == 0;
-        previous.isRepeating = numNulls > 0 && numNulls == batchSize;
-        return numNulls;
+        previous.isRepeating = !previous.noNulls && allNull;
+      } else {
+        // There is no present stream, this means that all the values are
+        // present.
+        previous.noNulls = true;
+        for (int i = 0; i < batchSize; i++) {
+          previous.isNull[i] = false;
+        }
       }
-
-      // Every row is present when both null sources are absent.
-      previous.noNulls = true;
-      for (int i = 0; i < batchSize; i++) {
-        previous.isNull[i] = false;
-      }
-      return 0;
     }
 
     public BitFieldReader getPresent() {
@@ -1001,15 +1003,15 @@ public class TreeReaderFactory {
     }
 
     private void nextVector(DoubleColumnVector result,
-                           int numNulls,
+                           boolean[] isNull,
                            final int batchSize) throws IOException {
 
       final boolean hasNulls = !result.noNulls;
       if (batchSize != 0) {
         if (hasNulls) {
-          int nonNullCount = batchSize - numNulls;
-          assert nonNullCount == countNonNullRowsInRange(result.isNull, 0, batchSize);
-          assert result.isRepeating == (nonNullCount == 0);
+          // TreeReader.nextVector marks all-null batches as repeating.
+          assert result.isRepeating ==
+              (countNonNullRowsInRange(result.isNull, 0, batchSize) == 0);
           if (result.isRepeating) {
             result.vector[0] = Double.NaN;
           } else {
@@ -1017,6 +1019,10 @@ public class TreeReaderFactory {
             double[] values = result.vector;
             assert batchSize > 0 && batchSize <= nulls.length && batchSize <= values.length;
 
+            int nonNullCount = 0;
+            for (int i = 0; i < batchSize; i++) {
+              nonNullCount += nulls[i] ? 0 : 1;
+            }
             assert nonNullCount > 0 && nonNullCount < batchSize;
             utils.readDoubles(stream, values, nonNullCount);
 
@@ -1049,12 +1055,12 @@ public class TreeReaderFactory {
       final DoubleColumnVector result = (DoubleColumnVector) previousVector;
 
       // Read present/isNull stream
-      int numNulls = super.populateNulls(result, isNull, batchSize);
+      super.nextVector(result, isNull, batchSize, filterContext, readPhase);
 
       if (filterContext.isSelectedInUse()) {
         nextVector(result, isNull, filterContext, batchSize);
       } else {
-        nextVector(result, numNulls, batchSize);
+        nextVector(result, isNull, batchSize);
       }
     }
 
