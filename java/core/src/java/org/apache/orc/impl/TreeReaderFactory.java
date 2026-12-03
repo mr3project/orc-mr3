@@ -1010,6 +1010,8 @@ public class TreeReaderFactory {
       if (batchSize != 0) {
         if (hasNulls) {
           // TreeReader.nextVector marks all-null batches as repeating.
+          assert result.isRepeating ==
+              (countNonNullRowsInRange(result.isNull, 0, batchSize) == 0);
           if (result.isRepeating) {
             result.vector[0] = Double.NaN;
           } else {
