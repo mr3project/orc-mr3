@@ -18,6 +18,7 @@
 package org.apache.orc.impl;
 
 import org.apache.hadoop.hive.ql.exec.vector.ColumnVector;
+import org.apache.hadoop.hive.ql.exec.vector.LongColumnVector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -383,32 +384,31 @@ public class RunLengthIntegerReaderV2 implements IntegerReader {
     if (previous.isRepeating && !previous.noNulls && previous.isNull[0]) {
       return;
     }
-    previous.isRepeating = true;
-    if (previous.noNulls) {
-      readNonNullValues(data, previousLen);
-      for (int i = 1; i < previousLen; i++) {
-        if (data[0] != data[i]) {
-          previous.isRepeating = false;
-          break;
-        }
+    boolean[] isNull = previous.isNull;
+    int nonNullCount = previousLen;
+    if (!previous.noNulls) {
+      for (int i = 0; i < previousLen; i++) {
+        nonNullCount -= isNull[i] ? 1 : 0;
       }
+    }
+
+    readNonNullValues(data, nonNullCount);
+    if (nonNullCount < previousLen) {
+      // Expand backward so writes cannot overwrite unread packed values.
+      int remaining = nonNullCount;
+      for (int i = previousLen - 1; i >= 0; i--) {
+        data[i] = isNull[i] ? LongColumnVector.NULL_VALUE : data[--remaining];
+      }
+      assert remaining == 0;
+      previous.isRepeating = nonNullCount == 0;
       return;
     }
-    for (int i = 0; i < previousLen; i++) {
-      if (!previous.isNull[i]) {
-        data[i] = next();
-      } else {
-        // The default value of null for int type in vectorized
-        // processing is 1, so set that if the value is null
-        data[i] = 1;
-      }
 
-      // The default value for nulls in Vectorization for int types is 1
-      // and given that non null value can also be 1, we need to check for isNull also
-      // when determining the isRepeating flag.
-      if (previous.isRepeating && i > 0 &&
-          (data[0] != data[i] || previous.isNull[0] != previous.isNull[i])) {
+    previous.isRepeating = true;
+    for (int i = 1; i < previousLen; i++) {
+      if (data[0] != data[i]) {
         previous.isRepeating = false;
+        break;
       }
     }
   }
