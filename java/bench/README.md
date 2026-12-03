@@ -60,20 +60,40 @@ To run spark benchmark:
 
 ## Mixed-null double reader benchmark
 
-From the `java` directory, build and run with JDK 21:
+This comparison uses `caef3cf3` (count nulls while populating the bitmap) and its
+parent `ec4f04cb` (count non-nulls in a separate pass). Both runs call the
+production `DoubleTreeReader` with the same generated input.
+
+From the benchmark branch's repository root, use JDK 21 to build both readers:
 
 ```sh
+reference_checkout=$(mktemp -d)
+git worktree add --detach "$reference_checkout" ec4f04cba6517c913821fd31a5fb3f1cc6f73939
+(cd "$reference_checkout/java" && ./mvnw -pl core -am -Dmaven.test.skip=true package)
+
+cd java
 ./mvnw -Pbenchmark -pl bench/core -am -Dmaven.test.skip=true package
-java -cp bench/core/target/orc-benchmarks-core-2.1.2.mr3-uber.jar \
-  org.openjdk.jmh.Main '.*DoubleTreeReaderBenchmark.*'
 ```
 
+Run the same JMH method in separate JVMs:
+
+```sh
+benchmark_jar=bench/core/target/orc-benchmarks-core-2.1.2.mr3-uber.jar
+reference_jar="$reference_checkout/java/core/target/orc-core-2.1.2.mr3.jar"
+benchmark='.*DoubleTreeReaderBenchmark.read$'
+
+java -cp "$benchmark_jar" org.openjdk.jmh.Main "$benchmark" -rf json -rff caef3cf3.json
+java -cp "$reference_jar:$benchmark_jar" org.openjdk.jmh.Main "$benchmark" \
+  -rf json -rff ec4f04cb.json
+```
+
+The benchmark JAR contains the `caef3cf3` reader. Putting the reference ORC Core
+JAR first on the classpath makes the second run load the `ec4f04cb` reader.
+
 The benchmark generates 1,024-row batches with 1, 8, 32, or 1,006 non-null doubles.
-It compares the scalar mixed-null path from `4feb198e` with the current bulk reader on
-the same in-memory `PRESENT` and `DATA` streams. Each operation reads one batch,
-including null bitmap population, with a stream rewind amortized across 32 batches.
-JMH reports microseconds per batch. The streams use `CompressionKind.NONE` to measure
-the reader without codec or filesystem costs.
+Each operation reads one batch, including null bitmap population, with a stream
+rewind amortized across 32 batches. JMH reports microseconds per batch. The streams
+use `CompressionKind.NONE` to measure the reader without codec or filesystem costs.
 
 Use `-p nonNulls=1,8,32` to run only the sparse cases. The benchmark JAR is self-contained
 and declares `Multi-Release: true` so the JVM can load versioned dependency classes.

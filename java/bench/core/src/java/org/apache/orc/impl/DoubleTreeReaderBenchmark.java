@@ -18,10 +18,8 @@
 
 package org.apache.orc.impl;
 
-import org.apache.hadoop.hive.ql.exec.vector.ColumnVector;
 import org.apache.hadoop.hive.ql.exec.vector.DoubleColumnVector;
 import org.apache.hadoop.hive.ql.exec.vector.VectorizedRowBatch;
-import org.apache.hadoop.hive.ql.io.filter.FilterContext;
 import org.apache.orc.impl.TreeReaderFactory.DoubleTreeReader;
 import org.apache.orc.impl.TreeReaderFactory.ReaderContext;
 import org.apache.orc.impl.reader.tree.TypeReader.ReadPhase;
@@ -63,14 +61,14 @@ public class DoubleTreeReaderBenchmark {
 
   private final DoubleColumnVector result = new DoubleColumnVector(BATCH_SIZE);
   private final VectorizedRowBatch batch = new VectorizedRowBatch(1, BATCH_SIZE);
-  private DoubleTreeReader scalarReader;
-  private DoubleTreeReader bulkReader;
+  private DoubleTreeReader reader;
 
   @Setup
   public void setup() throws IOException {
     batch.cols[0] = result;
     Random random = new Random(42);
     boolean[] mask = new boolean[BATCH_SIZE];
+    double[][] expected = new double[BATCHES_PER_INVOCATION][BATCH_SIZE];
     ByteBuffer data = ByteBuffer.allocate(BATCHES_PER_INVOCATION * nonNulls * Double.BYTES)
         .order(ByteOrder.LITTLE_ENDIAN);
     PhysicalFsWriter.BufferedStream presentBuffer = new PhysicalFsWriter.BufferedStream();
@@ -86,10 +84,14 @@ public class DoubleTreeReaderBenchmark {
           mask[row] = mask[other];
           mask[other] = value;
         }
-        for (boolean isNull : mask) {
-          present.write(isNull ? 0 : 1);
-          if (!isNull) {
-            data.putDouble(random.nextDouble());
+        for (int row = 0; row < BATCH_SIZE; row++) {
+          present.write(mask[row] ? 0 : 1);
+          if (mask[row]) {
+            expected[i][row] = Double.NaN;
+          } else {
+            double value = random.nextDouble();
+            expected[i][row] = value;
+            data.putDouble(value);
           }
         }
       }
@@ -98,110 +100,38 @@ public class DoubleTreeReaderBenchmark {
     ByteBuffer present = presentBuffer.getByteBuffer();
     data.flip();
 
-    ReaderContext context = new ReaderContext();
-    scalarReader = new ScalarDoubleTreeReader(
-        inputStream("PRESENT", present), inputStream("DATA", data), context);
-    bulkReader = new DoubleTreeReader(
-        0, inputStream("PRESENT", present), inputStream("DATA", data), context);
-    verifyResults();
+    reader = new DoubleTreeReader(
+        0, inputStream("PRESENT", present), inputStream("DATA", data), new ReaderContext());
+    verifyResults(expected);
   }
 
   private static InStream inputStream(String name, ByteBuffer data) {
     return InStream.create(name, new BufferChunk(data.duplicate(), 0), 0, data.remaining());
   }
 
-  private void verifyResults() throws IOException {
-    DoubleColumnVector expected = new DoubleColumnVector(BATCH_SIZE);
+  private void verifyResults(double[][] expected) throws IOException {
     for (int i = 0; i < BATCHES_PER_INVOCATION; i++) {
-      scalarReader.nextVector(expected, null, BATCH_SIZE, batch, ReadPhase.ALL);
-      bulkReader.nextVector(result, null, BATCH_SIZE, batch, ReadPhase.ALL);
-      if (expected.noNulls != result.noNulls || expected.isRepeating != result.isRepeating ||
-          !Arrays.equals(expected.isNull, result.isNull) ||
-          !Arrays.equals(expected.vector, result.vector)) {
-        throw new IllegalStateException("Readers disagree on generated batch " + i);
+      reader.nextVector(result, null, BATCH_SIZE, batch, ReadPhase.ALL);
+      for (int row = 0; row < BATCH_SIZE; row++) {
+        int index = result.isRepeating ? 0 : row;
+        boolean isNull = !result.noNulls && result.isNull[index];
+        double expectedValue = expected[i][row];
+        if (isNull != Double.isNaN(expectedValue) ||
+            Double.compare(result.vector[index], expectedValue) != 0) {
+          throw new IllegalStateException("Unexpected value in generated batch " + i +
+              " at row " + row);
+        }
       }
     }
   }
 
   @Benchmark
   @OperationsPerInvocation(BATCHES_PER_INVOCATION)
-  public void scalar(Blackhole blackhole) throws IOException {
-    readBatches(scalarReader, blackhole);
-  }
-
-  @Benchmark
-  @OperationsPerInvocation(BATCHES_PER_INVOCATION)
-  public void bulk(Blackhole blackhole) throws IOException {
-    readBatches(bulkReader, blackhole);
-  }
-
-  private void readBatches(DoubleTreeReader reader, Blackhole blackhole) throws IOException {
+  public void read(Blackhole blackhole) throws IOException {
     reader.seek(START, ReadPhase.ALL);
     for (int i = 0; i < BATCHES_PER_INVOCATION; i++) {
       reader.nextVector(result, null, BATCH_SIZE, batch, ReadPhase.ALL);
       blackhole.consume(result.vector);
-    }
-  }
-
-  // The unfiltered double reader from 4feb198e, including its original null bitmap pass.
-  private static final class ScalarDoubleTreeReader extends DoubleTreeReader {
-    private final SerializationUtils utils = new SerializationUtils();
-
-    private ScalarDoubleTreeReader(InStream present, InStream data, ReaderContext context)
-        throws IOException {
-      super(0, present, data, context);
-    }
-
-    @Override
-    public void nextVector(ColumnVector previous, boolean[] parentNulls, int batchSize,
-                           FilterContext filterContext, ReadPhase readPhase) throws IOException {
-      DoubleColumnVector result = (DoubleColumnVector) previous;
-      result.noNulls = true;
-      boolean allNull = true;
-      for (int i = 0; i < batchSize; i++) {
-        if (parentNulls == null || !parentNulls[i]) {
-          if (present.next() != 1) {
-            result.noNulls = false;
-            result.isNull[i] = true;
-          } else {
-            result.isNull[i] = false;
-            allNull = false;
-          }
-        } else {
-          result.noNulls = false;
-          result.isNull[i] = true;
-        }
-      }
-      result.isRepeating = !result.noNulls && allNull;
-
-      if (result.noNulls) {
-        double[] values = result.vector;
-        utils.readDoubles(stream, values, batchSize);
-        boolean repeating = batchSize > 1;
-        for (int i = 1; repeating && i < batchSize; i++) {
-          repeating = values[0] == values[i];
-        }
-        result.isRepeating = repeating;
-      } else {
-        boolean allNulls = true;
-        for (int i = 0; i < batchSize && batchSize <= result.isNull.length; i++) {
-          allNulls = allNulls & result.isNull[i];
-        }
-        if (allNulls) {
-          result.vector[0] = Double.NaN;
-          result.isRepeating = true;
-        } else {
-          result.isRepeating = false;
-          for (int i = 0; batchSize <= result.isNull.length &&
-              batchSize <= result.vector.length && i < batchSize; i++) {
-            if (!result.isNull[i]) {
-              result.vector[i] = utils.readDouble(stream);
-            } else {
-              result.vector[i] = Double.NaN;
-            }
-          }
-        }
-      }
     }
   }
 }
