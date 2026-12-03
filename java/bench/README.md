@@ -58,3 +58,23 @@ To run spark benchmark:
 
 ```% java -jar spark/target/orc-benchmarks-spark-${ORC_VERSION}.jar spark data```
 
+## Mixed-null double reader benchmark
+
+From the `java` directory, build and run with JDK 21:
+
+```sh
+./mvnw -Pbenchmark -pl bench/core -am -Dmaven.test.skip=true package
+java -cp bench/core/target/orc-benchmarks-core-2.1.2.mr3-uber.jar \
+  org.openjdk.jmh.Main '.*DoubleTreeReaderBenchmark.*'
+```
+
+The benchmark generates 1,024-row batches with 1, 8, 32, or 1,006 non-null doubles.
+It compares the scalar mixed-null path from `4feb198e` with the current bulk reader on
+the same in-memory `PRESENT` and `DATA` streams. Each operation reads one batch,
+including null bitmap population, with a stream rewind amortized across 32 batches.
+JMH reports microseconds per batch. The streams use `CompressionKind.NONE` to measure
+the reader without codec or filesystem costs.
+
+Use `-p nonNulls=1,8,32` to run only the sparse cases. The benchmark JAR is self-contained
+and declares `Multi-Release: true` so the JVM can load versioned dependency classes.
+
